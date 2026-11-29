@@ -60,13 +60,31 @@
   }: {
     sessionToken: string;
     onSessionExpired: () => void;
-    provider?: "r2" | "b2";
+    provider?: "r2" | "b2" | "oci";
   } = $props();
 
-  const apiBase = $derived(provider === "b2" ? "/api/b2" : "/api/r2");
-  const uploadBase = $derived(provider === "b2" ? "/api/b2/upload" : "/api/r2/upload");
-  const shortLabel = $derived(provider === "b2" ? "B2" : "R2");
-  const fullLabel = $derived(provider === "b2" ? "Backblaze B2" : "Cloudflare R2");
+  const apiBase = $derived(
+    provider === "oci" ? "/api/oci" : provider === "b2" ? "/api/b2" : "/api/r2",
+  );
+  const uploadBase = $derived(
+    provider === "oci"
+      ? "/api/oci/upload"
+      : provider === "b2"
+        ? "/api/b2/upload"
+        : "/api/r2/upload",
+  );
+  const shortLabel = $derived(
+    provider === "oci" ? "OCI" : provider === "b2" ? "B2" : "R2",
+  );
+  const fullLabel = $derived(
+    provider === "oci"
+      ? "Oracle Object Storage"
+      : provider === "b2"
+        ? "Backblaze B2"
+        : "Cloudflare R2",
+  );
+  const freeTierText = $derived(provider === "oci" ? "20GB" : "10GB");
+  const defaultCapText = $derived(provider === "oci" ? "18.0 GB" : "9.0 GB");
 
   let currentPrefix = $state("");
   let searchQuery = $state("");
@@ -1028,10 +1046,20 @@
         </h2>
         <p class="text-xs leading-relaxed text-oc-muted">
           외부 CDN 배포용 버킷을 사용하려면 서버의 <code class="font-mono text-oc-text">.env.local</code> 파일에 아래 환경변수를 추가한 뒤
-          <code class="font-mono text-oc-text">pm2 restart homepage</code>를 실행하세요. 무료 티어(10GB) 초과 방지를 위해 기본
-          <strong class="text-oc-strong">9.0 GB 하드 캡</strong>이 자동 적용됩니다.
+          <code class="font-mono text-oc-text">pm2 restart homepage</code>를 실행하세요. 무료 티어({freeTierText}) 초과 방지를 위해 기본
+          <strong class="text-oc-strong">{defaultCapText} 하드 캡</strong>이 자동 적용됩니다.
         </p>
-        {#if provider === "b2"}
+        {#if provider === "oci"}
+          <div class="mt-3 rounded border border-oc-border bg-oc-bg p-3 font-mono text-xs text-oc-text">
+            <p>OCI_ENDPOINT=https://namespace.compat.objectstorage.region.oci.customer-oci.com</p>
+            <p>OCI_REGION=ap-osaka-1</p>
+            <p>OCI_BUCKET=...</p>
+            <p>OCI_ACCESS_KEY_ID=...</p>
+            <p>OCI_SECRET_ACCESS_KEY=...</p>
+            <p>OCI_PUBLIC_URL=https://cdn3.your-domain.com</p>
+            <p class="text-oc-faint"># 선택: OCI_HARD_CAP_GB=18 (최대 19.5)</p>
+          </div>
+        {:else if provider === "b2"}
           <div class="mt-3 rounded border border-oc-border bg-oc-bg p-3 font-mono text-xs text-oc-text">
             <p>B2_ENDPOINT=https://s3.your-region.backblazeb2.com</p>
             <p>B2_REGION=...</p>

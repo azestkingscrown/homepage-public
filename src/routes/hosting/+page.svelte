@@ -10,19 +10,24 @@
   let loginLoading = $state(false);
   let authError = $state("");
 
-  let activeStorage = $state<"local" | "r2" | "b2">("local");
+  let activeStorage = $state<"local" | "r2" | "b2" | "oci">("local");
   let r2Configured = $state(false);
   let r2PublicUrl = $state<string | null>(null);
   let b2Configured = $state(false);
   let b2PublicUrl = $state<string | null>(null);
+  let ociConfigured = $state(false);
+  let ociPublicUrl = $state<string | null>(null);
 
   async function loadCdnStatuses(token: string) {
     try {
-      const [r2Res, b2Res] = await Promise.all([
+      const [r2Res, b2Res, ociRes] = await Promise.all([
         fetch("/api/r2?statusOnly=1", {
           headers: { "x-session-token": token },
         }).catch(() => null),
         fetch("/api/b2?statusOnly=1", {
+          headers: { "x-session-token": token },
+        }).catch(() => null),
+        fetch("/api/oci?statusOnly=1", {
           headers: { "x-session-token": token },
         }).catch(() => null),
       ]);
@@ -43,6 +48,15 @@
         };
         b2Configured = Boolean(data.configured);
         b2PublicUrl = data.publicUrl ?? null;
+      }
+
+      if (ociRes?.ok) {
+        const data = (await ociRes.json()) as {
+          configured?: boolean;
+          publicUrl?: string | null;
+        };
+        ociConfigured = Boolean(data.configured);
+        ociPublicUrl = data.publicUrl ?? null;
       }
     } catch {}
   }
@@ -102,6 +116,8 @@
     r2PublicUrl = null;
     b2Configured = false;
     b2PublicUrl = null;
+    ociConfigured = false;
+    ociPublicUrl = null;
     otpTokens = ["", "", ""];
   }
 </script>
@@ -128,7 +144,7 @@
         Private Drive &amp; Hosting
       </h1>
       <p class="mt-1 text-sm text-oc-muted">
-        로컬 개인 드라이브와 Cloudflare R2 / Backblaze B2 공개 CDN을 분리해 관리할 수 있습니다.
+        로컬 개인 드라이브와 Cloudflare R2 / Backblaze B2 / Oracle Object Storage 공개 CDN을 분리해 관리할 수 있습니다.
       </p>
     </div>
 
@@ -214,6 +230,26 @@
         {#if b2Configured && b2PublicUrl}
           <span class="hidden rounded border border-current/25 px-1.5 py-0.5 font-mono text-[10px] opacity-85 sm:inline">
             {b2PublicUrl.replace("https://", "")}
+          </span>
+        {:else}
+          <span class="rounded border border-current/25 px-1.5 py-0.5 font-mono text-[10px] opacity-70">
+            미설정
+          </span>
+        {/if}
+      </button>
+
+      <button
+        type="button"
+        onclick={() => (activeStorage = "oci")}
+        class="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-md px-3 py-2 text-xs font-semibold transition sm:flex-none {activeStorage === 'oci'
+          ? 'bg-oc-strong text-oc-inverted'
+          : 'text-oc-muted hover:bg-oc-subtle hover:text-oc-strong'}"
+      >
+        <Icon name="globe" class="size-4" />
+        <span>OCI (Oracle)</span>
+        {#if ociConfigured && ociPublicUrl}
+          <span class="hidden rounded border border-current/25 px-1.5 py-0.5 font-mono text-[10px] opacity-85 sm:inline">
+            {ociPublicUrl.replace("https://", "")}
           </span>
         {:else}
           <span class="rounded border border-current/25 px-1.5 py-0.5 font-mono text-[10px] opacity-70">

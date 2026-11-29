@@ -54,6 +54,8 @@ const RATE_LIMIT_RULES: RateLimitRule[] = [
   { prefix: "/api/r2", max: 180, windowMs: 60_000 },
   { prefix: "/api/b2/upload", max: 600, windowMs: 60_000 },
   { prefix: "/api/b2", max: 180, windowMs: 60_000 },
+  { prefix: "/api/oci/upload", max: 600, windowMs: 60_000 },
+  { prefix: "/api/oci", max: 180, windowMs: 60_000 },
   { prefix: "/api/drive/upload", max: 600, windowMs: 60_000 },
   { prefix: "/api/drive/stream", max: 600, windowMs: 60_000 },
   { prefix: "/api/drive/ticket", max: 120, windowMs: 60_000 },

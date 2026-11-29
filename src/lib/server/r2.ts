@@ -39,7 +39,7 @@ const R2_MAX_ACTIVE_MULTIPART = 10;
 const EMPTY_SHA256 =
   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
-export type CdnProvider = "r2" | "b2";
+export type CdnProvider = "r2" | "b2" | "oci";
 
 export interface R2Config {
   provider: CdnProvider;
@@ -181,14 +181,20 @@ export function getR2Config(): R2Config | null {
   };
 }
 
-/** Read and validate Backblaze B2 S3-compatible configuration from environment variables. */
-export function getB2Config(): R2Config | null {
-  const rawEndpoint = (process.env.B2_ENDPOINT || "").trim();
-  const region = (process.env.B2_REGION || "").trim();
-  const bucketName = (process.env.B2_BUCKET || "").trim();
-  const accessKeyId = (process.env.B2_ACCESS_KEY_ID || "").trim();
-  const secretAccessKey = (process.env.B2_SECRET_ACCESS_KEY || "").trim();
-  const rawPublicUrl = (process.env.B2_PUBLIC_URL || "").trim();
+/** Read and validate S3-compatible CDN configuration for Backblaze B2 or Oracle Object Storage. */
+function getS3EnvConfig(opts: {
+  provider: "b2" | "oci";
+  envPrefix: "B2" | "OCI";
+  defaultCapGb: number;
+  maxCapGb: number;
+}): R2Config | null {
+  const { provider, envPrefix, defaultCapGb, maxCapGb } = opts;
+  const rawEndpoint = (process.env[`${envPrefix}_ENDPOINT`] || "").trim();
+  const region = (process.env[`${envPrefix}_REGION`] || "").trim();
+  const bucketName = (process.env[`${envPrefix}_BUCKET`] || "").trim();
+  const accessKeyId = (process.env[`${envPrefix}_ACCESS_KEY_ID`] || "").trim();
+  const secretAccessKey = (process.env[`${envPrefix}_SECRET_ACCESS_KEY`] || "").trim();
+  const rawPublicUrl = (process.env[`${envPrefix}_PUBLIC_URL`] || "").trim();
 
   if (
     !rawEndpoint ||
@@ -207,21 +213,21 @@ export function getB2Config(): R2Config | null {
       rawEndpoint.startsWith("http") ? rawEndpoint : `https://${rawEndpoint}`,
     );
     if (parsedEndpoint.protocol !== "https:") {
-      console.warn("[B2] B2_ENDPOINT must use https://");
+      console.warn(`[${envPrefix}] ${envPrefix}_ENDPOINT must use https://`);
       return null;
     }
     endpointHost = parsedEndpoint.host;
   } catch {
-    console.warn("[B2] Invalid B2_ENDPOINT");
+    console.warn(`[${envPrefix}] Invalid ${envPrefix}_ENDPOINT`);
     return null;
   }
 
   if (!/^[a-z0-9-]+$/i.test(region)) {
-    console.warn("[B2] Invalid B2_REGION format");
+    console.warn(`[${envPrefix}] Invalid ${envPrefix}_REGION format`);
     return null;
   }
   if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucketName)) {
-    console.warn("[B2] Invalid B2_BUCKET format");
+    console.warn(`[${envPrefix}] Invalid ${envPrefix}_BUCKET format`);
     return null;
   }
 
@@ -229,24 +235,24 @@ export function getB2Config(): R2Config | null {
   try {
     const parsed = new URL(rawPublicUrl);
     if (parsed.protocol !== "https:") {
-      console.warn("[B2] B2_PUBLIC_URL must use https://");
+      console.warn(`[${envPrefix}] ${envPrefix}_PUBLIC_URL must use https://`);
       return null;
     }
     publicUrl = parsed.origin + parsed.pathname.replace(/\/+$/, "");
   } catch {
-    console.warn("[B2] Invalid B2_PUBLIC_URL");
+    console.warn(`[${envPrefix}] Invalid ${envPrefix}_PUBLIC_URL`);
     return null;
   }
 
-  const rawCapGb = Number.parseFloat(process.env.B2_HARD_CAP_GB || "");
+  const rawCapGb = Number.parseFloat(process.env[`${envPrefix}_HARD_CAP_GB`] || "");
   const capGb =
     Number.isFinite(rawCapGb) && rawCapGb > 0
-      ? Math.min(rawCapGb, MAX_ALLOWED_HARD_CAP_GB)
-      : DEFAULT_HARD_CAP_GB;
+      ? Math.min(rawCapGb, maxCapGb)
+      : defaultCapGb;
   const hardCapBytes = Math.floor(capGb * 1024 * 1024 * 1024);
 
   return {
-    provider: "b2",
+    provider,
     endpointHost,
     region,
     accessKeyId,
@@ -257,12 +263,36 @@ export function getB2Config(): R2Config | null {
   };
 }
 
+/** Read and validate Backblaze B2 S3-compatible configuration (10GB free tier -> 9GB cap). */
+export function getB2Config(): R2Config | null {
+  return getS3EnvConfig({
+    provider: "b2",
+    envPrefix: "B2",
+    defaultCapGb: DEFAULT_HARD_CAP_GB,
+    maxCapGb: MAX_ALLOWED_HARD_CAP_GB,
+  });
+}
+
+/** Read and validate Oracle Object Storage S3-compatible configuration (20GB free tier -> 18GB cap). */
+export function getOciConfig(): R2Config | null {
+  return getS3EnvConfig({
+    provider: "oci",
+    envPrefix: "OCI",
+    defaultCapGb: 18,
+    maxCapGb: 19.5,
+  });
+}
+
 export function getCdnConfig(provider: CdnProvider = "r2"): R2Config | null {
-  return provider === "b2" ? getB2Config() : getR2Config();
+  if (provider === "b2") return getB2Config();
+  if (provider === "oci") return getOciConfig();
+  return getR2Config();
 }
 
 function providerLabel(provider: CdnProvider): string {
-  return provider === "b2" ? "Backblaze B2" : "Cloudflare R2";
+  if (provider === "b2") return "Backblaze B2";
+  if (provider === "oci") return "Oracle Object Storage";
+  return "Cloudflare R2";
 }
 
 function requireR2Config(provider: CdnProvider = "r2"): R2Config {
@@ -711,7 +741,7 @@ export async function listR2Prefix(opts: {
     return {
       configured: false,
       prefix: "",
-      breadcrumbs: [{ prefix: "", name: provider === "b2" ? "B2 루트" : "R2 루트" }],
+      breadcrumbs: [{ prefix: "", name: `${provider.toUpperCase()} 루트` }],
       folders: [],
       files: [],
       stats: null,
