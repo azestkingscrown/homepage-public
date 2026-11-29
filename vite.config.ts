@@ -4,14 +4,16 @@ import { vitePreprocess } from "@sveltejs/vite-plugin-svelte";
 import tailwindcss from "@tailwindcss/vite";
 import { defineConfig } from "vite";
 
-const r2CdnOrigin = (() => {
-  try {
-    const raw = (process.env.R2_PUBLIC_URL || "").trim();
-    return raw ? new URL(raw).origin : null;
-  } catch {
-    return null;
-  }
-})();
+const cdnOrigins = ["R2_PUBLIC_URL", "B2_PUBLIC_URL", "OCI_PUBLIC_URL"]
+  .map((envKey) => {
+    try {
+      const raw = (process.env[envKey] || "").trim();
+      return raw ? new URL(raw).origin : null;
+    } catch {
+      return null;
+    }
+  })
+  .filter((origin): origin is string => Boolean(origin));
 
 export default defineConfig({
   plugins: [
@@ -41,7 +43,7 @@ export default defineConfig({
             "self",
             "data:",
             "blob:",
-            ...(r2CdnOrigin ? [r2CdnOrigin] : []),
+            ...cdnOrigins,
             "https://cdn.discordapp.com",
             "https://i.scdn.co",
             "https://images.unsplash.com",
@@ -56,7 +58,7 @@ export default defineConfig({
           "media-src": [
             "self",
             "blob:",
-            ...(r2CdnOrigin ? [r2CdnOrigin] : []),
+            ...cdnOrigins,
           ],
           "manifest-src": ["self"],
           "worker-src": ["self", "blob:"],
