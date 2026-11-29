@@ -56,10 +56,17 @@
   let {
     sessionToken,
     onSessionExpired,
+    provider = "r2",
   }: {
     sessionToken: string;
     onSessionExpired: () => void;
+    provider?: "r2" | "b2";
   } = $props();
+
+  const apiBase = $derived(provider === "b2" ? "/api/b2" : "/api/r2");
+  const uploadBase = $derived(provider === "b2" ? "/api/b2/upload" : "/api/r2/upload");
+  const shortLabel = $derived(provider === "b2" ? "B2" : "R2");
+  const fullLabel = $derived(provider === "b2" ? "Backblaze B2" : "Cloudflare R2");
 
   let currentPrefix = $state("");
   let searchQuery = $state("");
@@ -112,7 +119,7 @@
   let folders = $derived(data?.folders ?? []);
   let files = $derived(data?.files ?? []);
   let breadcrumbs = $derived(
-    data?.breadcrumbs ?? [{ prefix: "", name: "R2 루트" }],
+    data?.breadcrumbs ?? [{ prefix: "", name: `${shortLabel} 루트` }],
   );
   let stats = $derived(data?.stats ?? null);
 
@@ -201,7 +208,7 @@
       params.set("sort", sortField);
       params.set("dir", sortDir);
 
-      const res = await fetch(`/api/r2?${params.toString()}`, {
+      const res = await fetch(`${apiBase}?${params.toString()}`, {
         headers: { "x-session-token": sessionToken },
       });
       if (res.status === 401) {
@@ -211,14 +218,14 @@
       const payload = (await res.json()) as R2ListResponse & { error?: string };
       if (!res.ok) {
         if (!silent)
-          showToast(payload.error || "R2 목록 조회에 실패했습니다.", "error");
+          showToast(payload.error || `${shortLabel} 목록 조회에 실패했습니다.`, "error");
         return;
       }
       data = payload;
       selectedKeys = {};
       selectedPrefixes = {};
     } catch {
-      if (!silent) showToast("R2 데이터를 불러오지 못했습니다.", "error");
+      if (!silent) showToast(`${shortLabel} 데이터를 불러오지 못했습니다.`, "error");
     } finally {
       if (!silent) loading = false;
     }
@@ -307,7 +314,7 @@
     if (!trimmed || actionBusy) return;
     actionBusy = true;
     try {
-      const res = await fetch("/api/r2", {
+      const res = await fetch(apiBase, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -343,7 +350,7 @@
     if (!deleteConfirm || actionBusy) return;
     actionBusy = true;
     try {
-      const res = await fetch("/api/r2", {
+      const res = await fetch(apiBase, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -384,7 +391,7 @@
 
   async function abortRemoteR2Upload(uploadId: string) {
     try {
-      await fetch("/api/r2/upload", {
+      await fetch(uploadBase, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -481,7 +488,7 @@
 
       const xhr = new XMLHttpRequest();
       if (ctrl) ctrl.xhr = xhr;
-      xhr.open("POST", "/api/r2/upload", true);
+      xhr.open("POST", uploadBase, true);
       xhr.setRequestHeader("x-session-token", sessionToken);
 
       xhr.upload.onprogress = (ev) => {
@@ -558,7 +565,7 @@
       if (ctrl) ctrl.xhr = xhr;
       xhr.open(
         "PUT",
-        `/api/r2/upload?uploadId=${encodeURIComponent(opts.uploadId)}&index=${opts.index}`,
+        `${uploadBase}?uploadId=${encodeURIComponent(opts.uploadId)}&index=${opts.index}`,
         true,
       );
       xhr.setRequestHeader("x-session-token", sessionToken);
@@ -621,7 +628,7 @@
     let uploadId: string | undefined;
 
     try {
-      const initRes = await fetch("/api/r2/upload", {
+      const initRes = await fetch(uploadBase, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -749,7 +756,7 @@
         return false;
       }
 
-      const compRes = await fetch("/api/r2/upload", {
+      const compRes = await fetch(uploadBase, {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
@@ -1007,7 +1014,7 @@
 {#if loading && !data}
   <div class="rounded-lg border border-oc-border bg-oc-surface p-12 text-center text-sm text-oc-muted">
     <Icon name="loader" class="mx-auto mb-2 size-6 animate-spin" />
-    Cloudflare R2 버킷 상태를 확인하는 중...
+    {fullLabel} 버킷 상태를 확인하는 중...
   </div>
 {:else if data && !data.configured}
   <div class="rounded-lg border border-oc-border bg-oc-surface p-6">
@@ -1017,21 +1024,33 @@
       </div>
       <div class="space-y-2">
         <h2 class="text-base font-semibold text-oc-strong">
-          Cloudflare R2가 아직 연결되지 않았습니다
+          {fullLabel}가 아직 연결되지 않았습니다
         </h2>
         <p class="text-xs leading-relaxed text-oc-muted">
-          외부 CDN 배포용 버킷을 사용하려면 서버의 <code class="font-mono text-oc-text">.env.local</code> 파일에 아래 5개 환경변수를 추가한 뒤
+          외부 CDN 배포용 버킷을 사용하려면 서버의 <code class="font-mono text-oc-text">.env.local</code> 파일에 아래 환경변수를 추가한 뒤
           <code class="font-mono text-oc-text">pm2 restart homepage</code>를 실행하세요. 무료 티어(10GB) 초과 방지를 위해 기본
           <strong class="text-oc-strong">9.0 GB 하드 캡</strong>이 자동 적용됩니다.
         </p>
-        <div class="mt-3 rounded border border-oc-border bg-oc-bg p-3 font-mono text-xs text-oc-text">
-          <p>R2_ACCOUNT_ID=...</p>
-          <p>R2_ACCESS_KEY_ID=...</p>
-          <p>R2_SECRET_ACCESS_KEY=...</p>
-          <p>R2_BUCKET_NAME=...</p>
-          <p>R2_PUBLIC_URL=https://cdn.your-domain.com</p>
-          <p class="text-oc-faint"># 선택: R2_HARD_CAP_GB=9 (최대 9.5)</p>
-        </div>
+        {#if provider === "b2"}
+          <div class="mt-3 rounded border border-oc-border bg-oc-bg p-3 font-mono text-xs text-oc-text">
+            <p>B2_ENDPOINT=https://s3.your-region.backblazeb2.com</p>
+            <p>B2_REGION=...</p>
+            <p>B2_BUCKET=...</p>
+            <p>B2_ACCESS_KEY_ID=...</p>
+            <p>B2_SECRET_ACCESS_KEY=...</p>
+            <p>B2_PUBLIC_URL=https://cdn2.your-domain.com</p>
+            <p class="text-oc-faint"># 선택: B2_HARD_CAP_GB=9 (최대 9.5)</p>
+          </div>
+        {:else}
+          <div class="mt-3 rounded border border-oc-border bg-oc-bg p-3 font-mono text-xs text-oc-text">
+            <p>R2_ACCOUNT_ID=...</p>
+            <p>R2_ACCESS_KEY_ID=...</p>
+            <p>R2_SECRET_ACCESS_KEY=...</p>
+            <p>R2_BUCKET_NAME=...</p>
+            <p>R2_PUBLIC_URL=https://cdn.your-domain.com</p>
+            <p class="text-oc-faint"># 선택: R2_HARD_CAP_GB=9 (최대 9.5)</p>
+          </div>
+        {/if}
       </div>
     </div>
   </div>
@@ -1050,7 +1069,7 @@
         <div class="rounded-xl border-2 border-dashed border-oc-strong bg-oc-surface px-8 py-7 text-center shadow-2xl">
           <Icon name="upload" class="mx-auto size-10 text-oc-strong" />
           <p class="mt-3 text-base font-semibold text-oc-strong">
-            여기에 놓아 Cloudflare R2에 업로드
+            여기에 놓아 {fullLabel}에 업로드
           </p>
           <p class="mt-1 text-xs text-oc-muted">
             20MB 초과는 자동 멀티파트 분할 업로드되며 9.0 GB 한도를 넘지 않습니다
@@ -1069,7 +1088,7 @@
             class="flex w-full cursor-pointer items-center justify-center gap-2 rounded-md bg-oc-strong px-3 py-2.5 text-sm font-semibold text-oc-inverted transition hover:bg-oc-strong-hover"
           >
             <Icon name="add" class="size-4" />
-            <span>R2에 올리기</span>
+            <span>{shortLabel}에 올리기</span>
           </button>
 
           {#if newMenuOpen}
@@ -1084,7 +1103,7 @@
                 class="flex w-full cursor-pointer items-center gap-2 rounded px-2.5 py-2 text-left text-xs font-medium text-oc-strong transition hover:bg-oc-hover"
               >
                 <Icon name="folderPlus" class="size-4 text-oc-muted" />
-                새 R2 폴더
+                새 {shortLabel} 폴더
               </button>
               <button
                 type="button"
@@ -1192,7 +1211,7 @@
             value={searchQuery}
             oninput={(e) =>
               handleSearchInput((e.currentTarget as HTMLInputElement).value)}
-            placeholder="R2 버킷에서 파일 검색..."
+            placeholder={`${shortLabel} 버킷에서 파일 검색...`}
             class="w-full rounded border border-oc-border bg-oc-bg py-1.5 pl-9 pr-8 text-sm text-oc-strong placeholder:text-oc-faint focus:border-oc-border-strong focus:outline-none"
           />
           {#if searchQuery}
@@ -1307,7 +1326,7 @@
           class="inline-flex cursor-pointer items-center gap-1.5 rounded border border-oc-border bg-oc-surface px-2.5 py-1 text-xs font-medium text-oc-strong transition hover:border-oc-border-strong hover:bg-oc-hover"
         >
           <Icon name="upload" class="size-3.5" />
-          R2 파일 올리기
+          {shortLabel} 파일 올리기
         </button>
       </div>
 
@@ -1347,8 +1366,8 @@
           <Icon name="globe" class="mx-auto size-10 text-oc-faint" />
           <p class="mt-3 text-sm font-medium text-oc-strong">
             {debouncedQuery
-              ? "검색과 일치하는 R2 개체가 없습니다."
-              : "이 R2 경로가 비어 있습니다."}
+              ? `검색과 일치하는 ${shortLabel} 개체가 없습니다.`
+              : `이 ${shortLabel} 경로가 비어 있습니다.`}
           </p>
           <p class="mt-1 text-xs text-oc-muted">
             외부에 공개 배포할 이미지나 정적 파일을 드래그 앤 드롭하거나, 로컬 드라이브에서 'R2 배포'로 복제할 수 있습니다.
@@ -1775,7 +1794,7 @@
     <div class="relative z-10 w-full max-w-md rounded-lg border border-oc-border bg-oc-surface p-5 shadow-2xl">
       <h3 class="flex items-center gap-2 text-sm font-semibold text-oc-strong">
         <Icon name="folderPlus" class="size-4" />
-        새 R2 폴더 만들기
+        새 {shortLabel} 폴더 만들기
       </h3>
       <form onsubmit={handleCreateFolder} class="mt-4 space-y-4">
         <input

@@ -39,8 +39,13 @@ const R2_MAX_ACTIVE_MULTIPART = 10;
 const EMPTY_SHA256 =
   "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
 
+export type CdnProvider = "r2" | "b2";
+
 export interface R2Config {
-  accountId: string;
+  provider: CdnProvider;
+  endpointHost: string;
+  region: string;
+  accountId?: string;
   accessKeyId: string;
   secretAccessKey: string;
   bucketName: string;
@@ -49,6 +54,7 @@ export interface R2Config {
 }
 
 interface R2MultipartSession {
+  provider: CdnProvider;
   uploadId: string;
   r2UploadId: string;
   ownerTokenHash: string;
@@ -70,12 +76,15 @@ declare global {
   var __r2MultipartSessions: Map<string, R2MultipartSession> | undefined;
   // eslint-disable-next-line no-var
   var __r2UsageCache:
-    | {
-        cacheKey: string;
-        usedBytes: number;
-        objectCount: number;
-        fetchedAt: number;
-      }
+    | Map<
+        CdnProvider,
+        {
+          cacheKey: string;
+          usedBytes: number;
+          objectCount: number;
+          fetchedAt: number;
+        }
+      >
     | undefined;
 }
 
@@ -160,6 +169,9 @@ export function getR2Config(): R2Config | null {
   const hardCapBytes = Math.floor(capGb * 1024 * 1024 * 1024);
 
   return {
+    provider: "r2",
+    endpointHost: `${accountId}.r2.cloudflarestorage.com`,
+    region: "auto",
     accountId,
     accessKeyId,
     secretAccessKey,
@@ -169,10 +181,94 @@ export function getR2Config(): R2Config | null {
   };
 }
 
-function requireR2Config(): R2Config {
-  const cfg = getR2Config();
+/** Read and validate Backblaze B2 S3-compatible configuration from environment variables. */
+export function getB2Config(): R2Config | null {
+  const rawEndpoint = (process.env.B2_ENDPOINT || "").trim();
+  const region = (process.env.B2_REGION || "").trim();
+  const bucketName = (process.env.B2_BUCKET || "").trim();
+  const accessKeyId = (process.env.B2_ACCESS_KEY_ID || "").trim();
+  const secretAccessKey = (process.env.B2_SECRET_ACCESS_KEY || "").trim();
+  const rawPublicUrl = (process.env.B2_PUBLIC_URL || "").trim();
+
+  if (
+    !rawEndpoint ||
+    !region ||
+    !bucketName ||
+    !accessKeyId ||
+    !secretAccessKey ||
+    !rawPublicUrl
+  ) {
+    return null;
+  }
+
+  let endpointHost: string;
+  try {
+    const parsedEndpoint = new URL(
+      rawEndpoint.startsWith("http") ? rawEndpoint : `https://${rawEndpoint}`,
+    );
+    if (parsedEndpoint.protocol !== "https:") {
+      console.warn("[B2] B2_ENDPOINT must use https://");
+      return null;
+    }
+    endpointHost = parsedEndpoint.host;
+  } catch {
+    console.warn("[B2] Invalid B2_ENDPOINT");
+    return null;
+  }
+
+  if (!/^[a-z0-9-]+$/i.test(region)) {
+    console.warn("[B2] Invalid B2_REGION format");
+    return null;
+  }
+  if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucketName)) {
+    console.warn("[B2] Invalid B2_BUCKET format");
+    return null;
+  }
+
+  let publicUrl: string;
+  try {
+    const parsed = new URL(rawPublicUrl);
+    if (parsed.protocol !== "https:") {
+      console.warn("[B2] B2_PUBLIC_URL must use https://");
+      return null;
+    }
+    publicUrl = parsed.origin + parsed.pathname.replace(/\/+$/, "");
+  } catch {
+    console.warn("[B2] Invalid B2_PUBLIC_URL");
+    return null;
+  }
+
+  const rawCapGb = Number.parseFloat(process.env.B2_HARD_CAP_GB || "");
+  const capGb =
+    Number.isFinite(rawCapGb) && rawCapGb > 0
+      ? Math.min(rawCapGb, MAX_ALLOWED_HARD_CAP_GB)
+      : DEFAULT_HARD_CAP_GB;
+  const hardCapBytes = Math.floor(capGb * 1024 * 1024 * 1024);
+
+  return {
+    provider: "b2",
+    endpointHost,
+    region,
+    accessKeyId,
+    secretAccessKey,
+    bucketName,
+    publicUrl,
+    hardCapBytes,
+  };
+}
+
+export function getCdnConfig(provider: CdnProvider = "r2"): R2Config | null {
+  return provider === "b2" ? getB2Config() : getR2Config();
+}
+
+function providerLabel(provider: CdnProvider): string {
+  return provider === "b2" ? "Backblaze B2" : "Cloudflare R2";
+}
+
+function requireR2Config(provider: CdnProvider = "r2"): R2Config {
+  const cfg = getCdnConfig(provider);
   if (!cfg) {
-    throw new DriveError("Cloudflare R2가 설정되지 않았습니다.", 503);
+    throw new DriveError(`${providerLabel(provider)}가 설정되지 않았습니다.`, 503);
   }
   return cfg;
 }
@@ -351,7 +447,8 @@ export function signR2Request(opts: {
     .replace(/[-:]/g, "")
     .replace(/\.\d{3}Z$/, "Z");
   const dateStamp = amzDate.slice(0, 8);
-  const host = `${opts.config.accountId}.r2.cloudflarestorage.com`;
+  const host = opts.config.endpointHost;
+  const region = opts.config.region;
 
   const cleanKey = (opts.key || "").replace(/^\/+/, "");
   const encodedKey = cleanKey
@@ -409,7 +506,7 @@ export function signR2Request(opts: {
     payloadHash,
   ].join("\n");
 
-  const credentialScope = `${dateStamp}/auto/s3/aws4_request`;
+  const credentialScope = `${dateStamp}/${region}/s3/aws4_request`;
   const stringToSign = [
     "AWS4-HMAC-SHA256",
     amzDate,
@@ -418,7 +515,7 @@ export function signR2Request(opts: {
   ].join("\n");
 
   const kDate = hmacSha256(`AWS4${opts.config.secretAccessKey}`, dateStamp);
-  const kRegion = hmacSha256(kDate, "auto");
+  const kRegion = hmacSha256(kDate, region);
   const kService = hmacSha256(kRegion, "s3");
   const kSigning = hmacSha256(kService, "aws4_request");
   const signature = crypto
@@ -475,17 +572,23 @@ function buildPublicObjectUrl(config: R2Config, key: string): string {
   return `${config.publicUrl}/${encodedPath}`;
 }
 
-function invalidateUsageCache() {
-  global.__r2UsageCache = undefined;
+function invalidateUsageCache(provider?: CdnProvider) {
+  if (!global.__r2UsageCache) return;
+  if (provider) {
+    global.__r2UsageCache.delete(provider);
+  } else {
+    global.__r2UsageCache.clear();
+  }
 }
 
-/** Query live R2 bucket byte total (30s cached) to enforce the free-tier hard cap. */
+/** Query live CDN bucket byte total (30s cached) to enforce the free-tier hard cap. */
 export async function getR2BucketUsage(
   config: R2Config,
   forceRefresh = false,
 ): Promise<{ usedBytes: number; objectCount: number }> {
-  const cacheKey = `${config.accountId}:${config.bucketName}`;
-  const cached = global.__r2UsageCache;
+  const cacheKey = `${config.provider}:${config.endpointHost}:${config.bucketName}`;
+  const cacheMap = global.__r2UsageCache;
+  const cached = cacheMap?.get(config.provider);
   if (
     !forceRefresh &&
     cached &&
@@ -525,12 +628,15 @@ export async function getR2BucketUsage(
     token = parsed.nextContinuationToken;
   }
 
-  global.__r2UsageCache = {
+  if (!global.__r2UsageCache) {
+    global.__r2UsageCache = new Map();
+  }
+  global.__r2UsageCache.set(config.provider, {
     cacheKey,
     usedBytes,
     objectCount,
     fetchedAt: Date.now(),
-  };
+  });
 
   return { usedBytes, objectCount };
 }
@@ -593,17 +699,19 @@ function buildR2Breadcrumbs(prefix: string): { prefix: string; name: string }[] 
 
 /** List R2 folders and files inside prefix (or search across all objects when q is non-empty). */
 export async function listR2Prefix(opts: {
+  provider?: CdnProvider;
   prefix?: string;
   q?: string;
   sort?: DriveSortField;
   dir?: DriveSortDir;
 }): Promise<R2ListResponse> {
-  const config = getR2Config();
+  const provider = opts.provider ?? "r2";
+  const config = getCdnConfig(provider);
   if (!config) {
     return {
       configured: false,
       prefix: "",
-      breadcrumbs: [{ prefix: "", name: "R2 루트" }],
+      breadcrumbs: [{ prefix: "", name: provider === "b2" ? "B2 루트" : "R2 루트" }],
       folders: [],
       files: [],
       stats: null,
@@ -703,8 +811,9 @@ export async function listR2Prefix(opts: {
 export async function createR2Folder(
   rawPrefix: unknown,
   rawName: unknown,
+  provider: CdnProvider = "r2",
 ): Promise<R2FolderItem> {
-  const config = requireR2Config();
+  const config = requireR2Config(provider);
   const basePrefix = normalizeR2Prefix(rawPrefix || "");
   const name = validateDisplayName(rawName);
   const nextPrefix = normalizeR2Prefix(`${basePrefix}${name}`);
@@ -718,20 +827,22 @@ export async function createR2Folder(
     body: new Uint8Array(0),
   });
   if (!res.ok) {
-    throw new DriveError("R2 폴더 생성에 실패했습니다.", 502);
+    throw new DriveError(`${providerLabel(provider)} 폴더 생성에 실패했습니다.`, 502);
   }
-  invalidateUsageCache();
+  invalidateUsageCache(provider);
   return { prefix: nextPrefix, name };
 }
 
-/** Upload a single buffered object (<= 20MB) directly to Cloudflare R2. */
+/** Upload a single buffered object (<= 20MB) directly to S3-compatible CDN. */
 export async function putR2Object(input: {
+  provider?: CdnProvider;
   key: string;
   body: Uint8Array;
   contentType: string;
   contentDisposition?: string;
 }): Promise<R2FileItem> {
-  const config = requireR2Config();
+  const provider = input.provider ?? "r2";
+  const config = requireR2Config(provider);
   const key = normalizeR2Key(input.key);
   const usage = await getR2BucketUsage(config, false);
   assertWithinR2HardCap(usage.usedBytes, input.body.byteLength, config.hardCapBytes);
@@ -753,11 +864,11 @@ export async function putR2Object(input: {
   });
   if (!res.ok) {
     const errText = await res.text().catch(() => "");
-    console.error("[R2] PutObject failed:", res.status, errText.slice(0, 300));
-    throw new DriveError("R2 파일 업로드에 실패했습니다.", 502);
+    console.error(`[${provider.toUpperCase()}] PutObject failed:`, res.status, errText.slice(0, 300));
+    throw new DriveError(`${providerLabel(provider)} 파일 업로드에 실패했습니다.`, 502);
   }
 
-  invalidateUsageCache();
+  invalidateUsageCache(provider);
   return makeR2FileItem(
     config,
     { key, size: input.body.byteLength, lastModified: new Date().toISOString() },
@@ -765,12 +876,14 @@ export async function putR2Object(input: {
   );
 }
 
-/** Delete R2 object keys and/or folder prefixes (recursive up to 500 keys per prefix). */
+/** Delete CDN object keys and/or folder prefixes (recursive up to 500 keys per prefix). */
 export async function deleteR2Targets(input: {
+  provider?: CdnProvider;
   keys?: unknown[];
   prefixes?: unknown[];
 }): Promise<{ deletedCount: number }> {
-  const config = requireR2Config();
+  const provider = input.provider ?? "r2";
+  const config = requireR2Config(provider);
   const keysToDelete = new Set<string>();
 
   if (Array.isArray(input.keys)) {
@@ -838,7 +951,7 @@ export async function deleteR2Targets(input: {
     }
   }
 
-  invalidateUsageCache();
+  invalidateUsageCache(provider);
   return { deletedCount: keysArr.length };
 }
 
@@ -940,14 +1053,14 @@ async function abortR2MultipartOnServer(
   }).catch(() => undefined);
 }
 
-/** Clean up expired local metadata entries for R2 multipart uploads and abort remotely. */
+/** Clean up expired local metadata entries for CDN multipart uploads and abort remotely. */
 export async function cleanupExpiredR2Sessions(): Promise<void> {
-  const config = getR2Config();
   const store = getMultipartStore();
   const now = Date.now();
   for (const [id, session] of store.entries()) {
     if (session.expiresAt < now) {
       store.delete(id);
+      const config = getCdnConfig(session.provider);
       if (config) {
         await abortR2MultipartOnServer(config, session.key, session.r2UploadId);
       }
@@ -958,25 +1071,26 @@ export async function cleanupExpiredR2Sessions(): Promise<void> {
 function assertR2MultipartOwner(
   uploadId: unknown,
   sessionToken: string,
+  provider: CdnProvider = "r2",
 ): R2MultipartSession {
   if (typeof uploadId !== "string" || !/^[0-9a-f-]{36}$/.test(uploadId)) {
-    throw new DriveError("잘못된 R2 업로드 ID입니다.", 400);
+    throw new DriveError("잘못된 업로드 ID입니다.", 400);
   }
   const store = getMultipartStore();
   const session = store.get(uploadId);
-  if (!session) {
-    throw new DriveError("R2 업로드 세션을 찾을 수 없거나 만료되었습니다.", 404);
+  if (!session || session.provider !== provider) {
+    throw new DriveError("업로드 세션을 찾을 수 없거나 만료되었습니다.", 404);
   }
   if (session.expiresAt < Date.now()) {
     store.delete(uploadId);
-    const config = getR2Config();
+    const config = getCdnConfig(session.provider);
     if (config) {
       void abortR2MultipartOnServer(config, session.key, session.r2UploadId);
     }
-    throw new DriveError("R2 업로드 세션이 만료되었습니다.", 404);
+    throw new DriveError("업로드 세션이 만료되었습니다.", 404);
   }
   if (!timingSafeEqualStr(session.ownerTokenHash, sha256Hex(sessionToken))) {
-    throw new DriveError("이 R2 업로드 세션에 접근할 권한이 없습니다.", 403);
+    throw new DriveError("이 업로드 세션에 접근할 권한이 없습니다.", 403);
   }
   return session;
 }
@@ -1039,6 +1153,7 @@ export function prepareR2ObjectMeta(input: {
 
 /** Initialize a multipart upload session directly against Cloudflare R2. */
 export async function initR2Multipart(input: {
+  provider?: CdnProvider;
   fileName: unknown;
   totalSize: unknown;
   chunkSize?: unknown;
@@ -1046,7 +1161,8 @@ export async function initR2Multipart(input: {
   dirSegments?: string[];
   sessionToken: string;
 }): Promise<{ uploadId: string; chunkSize: number; totalChunks: number }> {
-  const config = requireR2Config();
+  const provider = input.provider ?? "r2";
+  const config = requireR2Config(provider);
   await cleanupExpiredR2Sessions();
 
   const store = getMultipartStore();
@@ -1103,6 +1219,7 @@ export async function initR2Multipart(input: {
   const uploadId = crypto.randomUUID();
   const now = Date.now();
   store.set(uploadId, {
+    provider,
     uploadId,
     r2UploadId,
     ownerTokenHash: sha256Hex(input.sessionToken),
@@ -1124,14 +1241,16 @@ export async function initR2Multipart(input: {
 
 /** Stream a bounded chunk from the client request directly to Cloudflare R2 UploadPart. */
 export async function uploadR2Part(input: {
+  provider?: CdnProvider;
   uploadId: unknown;
   index: number;
   sessionToken: string;
   contentLength: number | null;
   bodyStream: ReadableStream<Uint8Array> | null;
 }): Promise<{ index: number; totalChunks: number }> {
-  const config = requireR2Config();
-  const session = assertR2MultipartOwner(input.uploadId, input.sessionToken);
+  const provider = input.provider ?? "r2";
+  const config = requireR2Config(provider);
+  const session = assertR2MultipartOwner(input.uploadId, input.sessionToken, provider);
 
   if (
     !Number.isSafeInteger(input.index) ||
@@ -1222,11 +1341,13 @@ export async function uploadR2Part(input: {
 
 /** Finalize an R2 multipart upload and return the resulting CDN file item. */
 export async function completeR2Multipart(input: {
+  provider?: CdnProvider;
   uploadId: unknown;
   sessionToken: string;
 }): Promise<{ file: R2FileItem }> {
-  const config = requireR2Config();
-  const session = assertR2MultipartOwner(input.uploadId, input.sessionToken);
+  const provider = input.provider ?? "r2";
+  const config = requireR2Config(provider);
+  const session = assertR2MultipartOwner(input.uploadId, input.sessionToken, provider);
 
   if (session.inFlightParts.size > 0) {
     throw new DriveError("아직 전송 중인 파트가 있습니다.", 409);
@@ -1251,7 +1372,7 @@ export async function completeR2Multipart(input: {
     partsList,
   );
   getMultipartStore().delete(session.uploadId);
-  invalidateUsageCache();
+  invalidateUsageCache(provider);
 
   return {
     file: makeR2FileItem(
@@ -1268,31 +1389,34 @@ export async function completeR2Multipart(input: {
 
 /** Abort an R2 multipart upload session locally and on Cloudflare R2. */
 export async function abortR2Multipart(input: {
+  provider?: CdnProvider;
   uploadId: unknown;
   sessionToken: string;
 }): Promise<void> {
+  const provider = input.provider ?? "r2";
   if (typeof input.uploadId !== "string" || !/^[0-9a-f-]{36}$/.test(input.uploadId)) {
     return;
   }
   const store = getMultipartStore();
   const session = store.get(input.uploadId);
-  if (!session) return;
+  if (!session || session.provider !== provider) return;
   if (!timingSafeEqualStr(session.ownerTokenHash, sha256Hex(input.sessionToken))) {
-    throw new DriveError("이 R2 업로드 세션을 취소할 권한이 없습니다.", 403);
+    throw new DriveError("이 업로드 세션을 취소할 권한이 없습니다.", 403);
   }
   store.delete(input.uploadId);
-  const config = getR2Config();
+  const config = getCdnConfig(provider);
   if (config) {
     await abortR2MultipartOnServer(config, session.key, session.r2UploadId);
   }
 }
 
-/** Replicate a local Drive file to Cloudflare R2 (direct PUT <= 20MB or streamed Multipart > 20MB). */
+/** Replicate a local Drive file to S3-compatible CDN (direct PUT <= 20MB or streamed Multipart > 20MB). */
 export async function copyLocalFileToR2(
   fileId: string,
   rawTargetPrefix?: unknown,
+  provider: CdnProvider = "r2",
 ): Promise<{ fileId: string; key: string; url: string; name: string }> {
-  const config = requireR2Config();
+  const config = requireR2Config(provider);
   const localFile = await getFileById(fileId);
   if (!localFile) {
     throw new DriveError("복제할 로컬 파일을 찾을 수 없습니다.", 404);
@@ -1382,7 +1506,7 @@ export async function copyLocalFileToR2(
     }
 
     await completeR2MultipartOnServer(config, meta.key, r2UploadId, parts);
-    invalidateUsageCache();
+    invalidateUsageCache(provider);
 
     return {
       fileId: localFile.id,

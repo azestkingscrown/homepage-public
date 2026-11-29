@@ -10,22 +10,40 @@
   let loginLoading = $state(false);
   let authError = $state("");
 
-  let activeStorage = $state<"local" | "r2">("local");
+  let activeStorage = $state<"local" | "r2" | "b2">("local");
   let r2Configured = $state(false);
   let r2PublicUrl = $state<string | null>(null);
+  let b2Configured = $state(false);
+  let b2PublicUrl = $state<string | null>(null);
 
-  async function loadR2Status(token: string) {
+  async function loadCdnStatuses(token: string) {
     try {
-      const res = await fetch("/api/r2?statusOnly=1", {
-        headers: { "x-session-token": token },
-      });
-      if (!res.ok) return;
-      const data = (await res.json()) as {
-        configured?: boolean;
-        publicUrl?: string | null;
-      };
-      r2Configured = Boolean(data.configured);
-      r2PublicUrl = data.publicUrl ?? null;
+      const [r2Res, b2Res] = await Promise.all([
+        fetch("/api/r2?statusOnly=1", {
+          headers: { "x-session-token": token },
+        }).catch(() => null),
+        fetch("/api/b2?statusOnly=1", {
+          headers: { "x-session-token": token },
+        }).catch(() => null),
+      ]);
+
+      if (r2Res?.ok) {
+        const data = (await r2Res.json()) as {
+          configured?: boolean;
+          publicUrl?: string | null;
+        };
+        r2Configured = Boolean(data.configured);
+        r2PublicUrl = data.publicUrl ?? null;
+      }
+
+      if (b2Res?.ok) {
+        const data = (await b2Res.json()) as {
+          configured?: boolean;
+          publicUrl?: string | null;
+        };
+        b2Configured = Boolean(data.configured);
+        b2PublicUrl = data.publicUrl ?? null;
+      }
     } catch {}
   }
 
@@ -59,7 +77,7 @@
       sessionToken = data.token;
       isAuthenticated = true;
       otpTokens = ["", "", ""];
-      void loadR2Status(data.token);
+      void loadCdnStatuses(data.token);
     } catch {
       authError = "서버 연결에 실패했습니다.";
     } finally {
@@ -82,6 +100,8 @@
     activeStorage = "local";
     r2Configured = false;
     r2PublicUrl = null;
+    b2Configured = false;
+    b2PublicUrl = null;
     otpTokens = ["", "", ""];
   }
 </script>
@@ -108,7 +128,7 @@
         Private Drive &amp; Hosting
       </h1>
       <p class="mt-1 text-sm text-oc-muted">
-        로컬 개인 드라이브와 Cloudflare R2 공개 CDN을 분리해 관리할 수 있습니다.
+        로컬 개인 드라이브와 Cloudflare R2 / Backblaze B2 공개 CDN을 분리해 관리할 수 있습니다.
       </p>
     </div>
 
@@ -181,6 +201,26 @@
           </span>
         {/if}
       </button>
+
+      <button
+        type="button"
+        onclick={() => (activeStorage = "b2")}
+        class="flex flex-1 cursor-pointer items-center justify-center gap-2 rounded-md px-3 py-2 text-xs font-semibold transition sm:flex-none {activeStorage === 'b2'
+          ? 'bg-oc-strong text-oc-inverted'
+          : 'text-oc-muted hover:bg-oc-subtle hover:text-oc-strong'}"
+      >
+        <Icon name="globe" class="size-4" />
+        <span>B2 CDN (Backblaze)</span>
+        {#if b2Configured && b2PublicUrl}
+          <span class="hidden rounded border border-current/25 px-1.5 py-0.5 font-mono text-[10px] opacity-85 sm:inline">
+            {b2PublicUrl.replace("https://", "")}
+          </span>
+        {:else}
+          <span class="rounded border border-current/25 px-1.5 py-0.5 font-mono text-[10px] opacity-70">
+            미설정
+          </span>
+        {/if}
+      </button>
     </div>
 
     {#if activeStorage === "local"}
@@ -190,7 +230,13 @@
         onSessionExpired={handleLogout}
       />
     {:else}
-      <R2Workspace {sessionToken} onSessionExpired={handleLogout} />
+      {#key activeStorage}
+        <R2Workspace
+          provider={activeStorage}
+          {sessionToken}
+          onSessionExpired={handleLogout}
+        />
+      {/key}
     {/if}
   {/if}
 </div>
