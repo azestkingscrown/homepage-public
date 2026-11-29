@@ -816,10 +816,12 @@ export async function listR2Prefix(opts: {
   });
 
   const usage = await getR2BucketUsage(config, false);
+  const freeTierBytes =
+    provider === "oci" ? 20 * 1024 * 1024 * 1024 : FREE_TIER_BYTES;
   const stats: R2StorageStats = {
     usedBytes: usage.usedBytes,
     hardCapBytes: config.hardCapBytes,
-    freeTierBytes: FREE_TIER_BYTES,
+    freeTierBytes,
     objectCount: usage.objectCount,
     bucketName: config.bucketName,
     publicUrl: config.publicUrl,

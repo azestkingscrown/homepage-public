@@ -1100,7 +1100,7 @@
             여기에 놓아 {fullLabel}에 업로드
           </p>
           <p class="mt-1 text-xs text-oc-muted">
-            20MB 초과는 자동 멀티파트 분할 업로드되며 9.0 GB 한도를 넘지 않습니다
+            20MB 초과는 자동 멀티파트 분할 업로드되며 {stats ? formatBytes(stats.hardCapBytes) : defaultCapText} 한도를 넘지 않습니다
           </p>
         </div>
       </div>
