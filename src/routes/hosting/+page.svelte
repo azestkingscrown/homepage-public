@@ -248,8 +248,8 @@
         <Icon name="globe" class="size-4" />
         <span>OCI (Oracle)</span>
         {#if ociConfigured && ociPublicUrl}
-          <span class="hidden rounded border border-current/25 px-1.5 py-0.5 font-mono text-[10px] opacity-85 sm:inline">
-            {ociPublicUrl.replace("https://", "")}
+          <span class="hidden max-w-[180px] truncate rounded border border-current/25 px-1.5 py-0.5 font-mono text-[10px] opacity-85 sm:inline">
+            {ociPublicUrl.replace(/^https?:\/\//, "").split("/")[0]}
           </span>
         {:else}
           <span class="rounded border border-current/25 px-1.5 py-0.5 font-mono text-[10px] opacity-70">
