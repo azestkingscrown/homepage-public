@@ -140,9 +140,7 @@
           ? { label: "ZRAM", data: server.zram, neutral: true }
           : server.swap
             ? { label: "SWAP", data: server.swap, neutral: true }
-            : server.disk
-              ? { label: "DISK", data: server.disk, neutral: false }
-              : null}
+            : null}
         <div
           class="flex flex-col justify-between gap-4 rounded-md border border-oc-border bg-oc-surface p-5 transition hover:border-oc-border-strong"
         >
@@ -244,6 +242,30 @@
                 </div>
                 <p class="mt-1.5 font-mono text-[11px] tabular-nums text-oc-muted">
                   {secondary.data.usedGB}G / {secondary.data.totalGB}G
+                </p>
+              </div>
+            {/if}
+
+            {#if server.disk}
+              {@const diskPct = parsePercent(server.disk.percentage)}
+              {@const diskColor = barColors(diskPct)}
+              <div class="rounded border border-oc-border bg-oc-subtle p-2.5 {secondary && server.memory ? 'col-span-2' : ''}">
+                <div class="mb-1.5 flex items-center justify-between text-xs">
+                  <span class="inline-flex items-center gap-1 font-mono font-semibold text-oc-muted">
+                    <Icon name="drive" class="size-3" />
+                    DISK
+                  </span>
+                  <span class="font-mono font-semibold tabular-nums text-oc-strong">
+                    {server.disk.percentage}%
+                  </span>
+                </div>
+                <div class="relative flex h-1.5 w-full overflow-hidden rounded-xs {diskColor.track}">
+                  <svg viewBox="0 0 100 6" preserveAspectRatio="none" class="block h-full w-full" aria-hidden="true">
+                    <rect x="0" y="0" width={diskPct} height="6" class="transition-all duration-300 ease-out {diskColor.fill}" />
+                  </svg>
+                </div>
+                <p class="mt-1.5 font-mono text-[11px] tabular-nums text-oc-muted">
+                  {server.disk.usedGB}G / {server.disk.totalGB}G
                 </p>
               </div>
             {/if}
