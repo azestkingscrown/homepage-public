@@ -277,9 +277,14 @@
                       <rect x="0" y="0" width={diskPct} height="6" class="transition-all duration-300 ease-out {diskColor.fill}" />
                     </svg>
                   </div>
-                  <p class="mt-1.5 font-mono text-[11px] tabular-nums text-oc-muted">
-                    {d.usedGB}G / {d.totalGB}G
-                  </p>
+                  <div class="mt-1.5 flex flex-wrap items-center justify-between gap-1 font-mono text-[11px] tabular-nums text-oc-muted">
+                    <span>{d.usedGB}G / {d.totalGB}G</span>
+                    {#if d.read || d.write}
+                      <span class="text-[10px] text-oc-faint">
+                        R {d.read || "0.0 KB/s"} · W {d.write || "0.0 KB/s"}
+                      </span>
+                    {/if}
+                  </div>
                 </div>
               {:else}
                 <div class="col-span-2 rounded border border-oc-border bg-oc-subtle p-2.5">
@@ -294,7 +299,7 @@
                       {@const diskPct = parsePercent(d.percentage)}
                       {@const diskColor = barColors(diskPct)}
                       <div>
-                        <div class="mb-1 flex items-center justify-between gap-2 font-mono text-[11px]">
+                        <div class="mb-1 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 font-mono text-[11px]">
                           <span class="truncate font-semibold text-oc-text">
                             {d.label || `Disk ${idx + 1}`}
                           </span>
@@ -308,6 +313,11 @@
                             <rect x="0" y="0" width={diskPct} height="6" class="transition-all duration-300 ease-out {diskColor.fill}" />
                           </svg>
                         </div>
+                        {#if d.read || d.write}
+                          <p class="mt-1 text-right font-mono text-[10px] tabular-nums text-oc-faint">
+                            R {d.read || "0.0 KB/s"} · W {d.write || "0.0 KB/s"}
+                          </p>
+                        {/if}
                       </div>
                     {/each}
                   </div>

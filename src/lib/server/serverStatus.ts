@@ -199,6 +199,72 @@ function calculateAvailability(
 
 let lastCpus = os.cpus();
 let lastNetwork = { rx: 0, tx: 0, time: Date.now() };
+const lastDiskIo = new Map<
+  string,
+  { readBytes: number; writeBytes: number; time: number }
+>();
+
+function formatIoSpeed(bps: number): string {
+  if (bps >= 1024 * 1024) return `${(bps / (1024 * 1024)).toFixed(1)} MB/s`;
+  return `${(bps / 1024).toFixed(1)} KB/s`;
+}
+
+function readProcDiskStats(): Map<string, { readBytes: number; writeBytes: number }> {
+  const result = new Map<string, { readBytes: number; writeBytes: number }>();
+  try {
+    const raw = fs.readFileSync("/proc/diskstats", "utf8");
+    for (const line of raw.split("\n")) {
+      const parts = line.trim().split(/\s+/);
+      if (parts.length < 10) continue;
+      const devName = parts[2];
+      const sectorsRead = Number.parseInt(parts[5], 10);
+      const sectorsWritten = Number.parseInt(parts[9], 10);
+      if (!devName || !Number.isFinite(sectorsRead) || !Number.isFinite(sectorsWritten)) {
+        continue;
+      }
+      result.set(devName, {
+        readBytes: sectorsRead * 512,
+        writeBytes: sectorsWritten * 512,
+      });
+    }
+  } catch {
+    // /proc/diskstats unavailable
+  }
+  return result;
+}
+
+function resolveDiskIoSpeed(
+  devicePath: string,
+  diskStatsMap: Map<string, { readBytes: number; writeBytes: number }>,
+  now: number,
+): { read: string; write: string } | undefined {
+  let baseName = path.basename(devicePath);
+  try {
+    baseName = path.basename(fs.realpathSync(devicePath));
+  } catch {
+    // keep basename
+  }
+  const current = diskStatsMap.get(baseName);
+  if (!current) return undefined;
+
+  const prev = lastDiskIo.get(baseName);
+  lastDiskIo.set(baseName, {
+    readBytes: current.readBytes,
+    writeBytes: current.writeBytes,
+    time: now,
+  });
+
+  if (!prev) return { read: "0.0 KB/s", write: "0.0 KB/s" };
+  const dt = (now - prev.time) / 1000;
+  if (dt <= 0) return { read: "0.0 KB/s", write: "0.0 KB/s" };
+
+  const readBps = Math.max(0, (current.readBytes - prev.readBytes) / dt);
+  const writeBps = Math.max(0, (current.writeBytes - prev.writeBytes) / dt);
+  return {
+    read: formatIoSpeed(readBps),
+    write: formatIoSpeed(writeBps),
+  };
+}
 
 function collectLocalDisks(toGB: (bytes: number) => string): DiskMetrics[] {
   const disks: DiskMetrics[] = [];
@@ -233,7 +299,10 @@ function collectLocalDisks(toGB: (bytes: number) => string): DiskMetrics[] {
       return a.device.localeCompare(b.device);
     });
 
-    for (const { mountPoint } of candidates) {
+    const diskStatsMap = readProcDiskStats();
+    const now = Date.now();
+
+    for (const { device, mountPoint } of candidates) {
       try {
         const stat = fs.statfsSync(mountPoint);
         const totalBytes = stat.blocks * stat.bsize;
@@ -244,11 +313,13 @@ function collectLocalDisks(toGB: (bytes: number) => string): DiskMetrics[] {
           mountPoint === "/"
             ? "/"
             : mountPoint.split("/").filter(Boolean).pop() || mountPoint;
+        const io = resolveDiskIoSpeed(device, diskStatsMap, now);
         disks.push({
           label: `Disk ${disks.length + 1} (${shortName})`,
           usedGB: toGB(usedBytes),
           totalGB: toGB(totalBytes),
           percentage: ((usedBytes / totalBytes) * 100).toFixed(1),
+          ...(io ? { read: io.read, write: io.write } : {}),
         });
       } catch {
         // skip unreadable mount point
@@ -439,6 +510,21 @@ function parseNetworkMetrics(raw: unknown): NetworkMetrics | undefined {
   };
 }
 
+function parseDiskMetrics(raw: unknown): DiskMetrics {
+  const base = parseMemMetrics(raw);
+  if (!raw || typeof raw !== "object") return base;
+  const obj = raw as Record<string, unknown>;
+  const label = typeof obj.label === "string" ? obj.label.slice(0, 30) : undefined;
+  const read = typeof obj.read === "string" ? obj.read.slice(0, 20) : undefined;
+  const write = typeof obj.write === "string" ? obj.write.slice(0, 20) : undefined;
+  return {
+    ...base,
+    ...(label ? { label } : {}),
+    ...(read ? { read } : {}),
+    ...(write ? { write } : {}),
+  };
+}
+
 function parsePushPayload(metrics: Record<string, unknown>, isMini: boolean): PushCache {
   const rawCpus = Array.isArray(metrics.cpus) ? metrics.cpus : [];
   const safeCpus = rawCpus.slice(0, 32).map((cpu: Record<string, unknown>) => ({
@@ -463,16 +549,10 @@ function parsePushPayload(metrics: Record<string, unknown>, isMini: boolean): Pu
   const rawDisks = Array.isArray(metrics.disks) ? metrics.disks : [];
   const parsedDisks: DiskMetrics[] = rawDisks
     .slice(0, 8)
-    .map((entry) => {
-      const parsed = parseMemMetrics(entry);
-      const obj = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : {};
-      const label =
-        typeof obj.label === "string" ? obj.label.slice(0, 30) : undefined;
-      return { ...parsed, ...(label ? { label } : {}) };
-    })
+    .map((entry) => parseDiskMetrics(entry))
     .filter((d) => Number.parseFloat(d.totalGB) > 0);
 
-  const parsedDisk = metrics.disk ? parseMemMetrics(metrics.disk) : undefined;
+  const parsedDisk = metrics.disk ? parseDiskMetrics(metrics.disk) : undefined;
   const hasValidDisk =
     parsedDisk && Number.parseFloat(parsedDisk.totalGB) > 0
       ? parsedDisk
