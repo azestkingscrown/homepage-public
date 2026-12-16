@@ -21,6 +21,12 @@ export interface NetworkMetrics {
   up: string;
 }
 
+export interface DiskMetrics extends UsageMetrics {
+  label?: string;
+  read?: string;
+  write?: string;
+}
+
 export interface ServerStatusItem {
   name: string;
   error?: string;
@@ -28,7 +34,8 @@ export interface ServerStatusItem {
   memory?: UsageMetrics;
   zram?: UsageMetrics;
   swap?: UsageMetrics;
-  disk?: UsageMetrics & { read?: string; write?: string };
+  disk?: DiskMetrics;
+  disks?: DiskMetrics[];
   network?: NetworkMetrics;
   totalOutbound?: string;
   uptime?: string;
@@ -54,7 +61,8 @@ interface PushCache {
   cpus: CpuCore[];
   memory: UsageMetrics;
   zram: UsageMetrics;
-  disk?: UsageMetrics;
+  disk?: DiskMetrics;
+  disks?: DiskMetrics[];
   network?: NetworkMetrics;
   uptime: string;
   arch: string;
@@ -192,6 +200,86 @@ function calculateAvailability(
 let lastCpus = os.cpus();
 let lastNetwork = { rx: 0, tx: 0, time: Date.now() };
 
+function collectLocalDisks(toGB: (bytes: number) => string): DiskMetrics[] {
+  const disks: DiskMetrics[] = [];
+  const seenDevices = new Set<string>();
+  const allowedFs = new Set(["ext4", "ext3", "xfs", "btrfs", "zfs", "ntfs", "exfat"]);
+
+  try {
+    const mountsRaw = fs.readFileSync("/proc/mounts", "utf8");
+    const candidates: { device: string; mountPoint: string }[] = [];
+
+    for (const line of mountsRaw.split("\n")) {
+      const parts = line.trim().split(/\s+/);
+      if (parts.length < 3) continue;
+      const [device, mountPoint, fsType] = parts;
+      if (!device.startsWith("/dev/") || !allowedFs.has(fsType)) continue;
+      if (
+        mountPoint === "/boot" ||
+        mountPoint.startsWith("/boot/") ||
+        mountPoint.startsWith("/snap/")
+      ) {
+        continue;
+      }
+      if (seenDevices.has(device)) continue;
+      seenDevices.add(device);
+      candidates.push({ device, mountPoint });
+    }
+
+    // Ensure root (/) comes first
+    candidates.sort((a, b) => {
+      if (a.mountPoint === "/") return -1;
+      if (b.mountPoint === "/") return 1;
+      return a.device.localeCompare(b.device);
+    });
+
+    for (const { mountPoint } of candidates) {
+      try {
+        const stat = fs.statfsSync(mountPoint);
+        const totalBytes = stat.blocks * stat.bsize;
+        const freeBytes = stat.bfree * stat.bsize;
+        const usedBytes = Math.max(0, totalBytes - freeBytes);
+        if (totalBytes <= 0) continue;
+        const shortName =
+          mountPoint === "/"
+            ? "/"
+            : mountPoint.split("/").filter(Boolean).pop() || mountPoint;
+        disks.push({
+          label: `Disk ${disks.length + 1} (${shortName})`,
+          usedGB: toGB(usedBytes),
+          totalGB: toGB(totalBytes),
+          percentage: ((usedBytes / totalBytes) * 100).toFixed(1),
+        });
+      } catch {
+        // skip unreadable mount point
+      }
+    }
+  } catch {
+    // /proc/mounts unavailable; fallback to root
+  }
+
+  if (disks.length === 0) {
+    try {
+      const stat = fs.statfsSync("/");
+      const totalBytes = stat.blocks * stat.bsize;
+      const freeBytes = stat.bfree * stat.bsize;
+      const usedBytes = Math.max(0, totalBytes - freeBytes);
+      if (totalBytes > 0) {
+        disks.push({
+          label: "Disk 1 (/)",
+          usedGB: toGB(usedBytes),
+          totalGB: toGB(totalBytes),
+          percentage: ((usedBytes / totalBytes) * 100).toFixed(1),
+        });
+      }
+    } catch {
+      // fs.statfsSync unavailable
+    }
+  }
+
+  return disks;
+}
+
 async function getOracleStatus(): Promise<ServerStatusItem> {
   const currentCpus = os.cpus();
   const cpuDetails = currentCpus.map((cpu, i) => {
@@ -257,22 +345,8 @@ async function getOracleStatus(): Promise<ServerStatusItem> {
     // /proc/meminfo unavailable
   }
 
-  let diskInfo: UsageMetrics | undefined;
-  try {
-    const stat = fs.statfsSync("/");
-    const totalBytes = stat.blocks * stat.bsize;
-    const freeBytes = stat.bfree * stat.bsize;
-    const usedBytes = Math.max(0, totalBytes - freeBytes);
-    if (totalBytes > 0) {
-      diskInfo = {
-        usedGB: toGB(usedBytes),
-        totalGB: toGB(totalBytes),
-        percentage: ((usedBytes / totalBytes) * 100).toFixed(1),
-      };
-    }
-  } catch {
-    // fs.statfsSync unavailable
-  }
+  const disks = collectLocalDisks(toGB);
+  const primaryDisk = disks[0];
 
   const uptimeSeconds = os.uptime();
   const days = Math.floor(uptimeSeconds / (24 * 3600));
@@ -289,7 +363,8 @@ async function getOracleStatus(): Promise<ServerStatusItem> {
       percentage: ((usedMem / totalMem) * 100).toFixed(1),
     },
     zram: zramInfo,
-    ...(diskInfo ? { disk: diskInfo } : {}),
+    ...(primaryDisk ? { disk: primaryDisk } : {}),
+    ...(disks.length > 0 ? { disks } : {}),
     network: { down: downloadSpeed, up: uploadSpeed },
     uptime: `${days}d ${hours}h ${minutes}m ${seconds}s`,
     availability: calculateAvailability("oracle"),
@@ -312,6 +387,7 @@ function getTabletStatus(): ServerStatusItem {
     memory: tabletCache.memory,
     zram: tabletCache.zram,
     ...(tabletCache.disk ? { disk: tabletCache.disk } : {}),
+    ...(tabletCache.disks ? { disks: tabletCache.disks } : {}),
     uptime: tabletCache.uptime,
     availability: calculateAvailability("tablet"),
   };
@@ -333,6 +409,7 @@ function getMiniStatus(): ServerStatusItem {
     memory: miniCache.memory,
     zram: miniCache.zram,
     ...(miniCache.disk ? { disk: miniCache.disk } : {}),
+    ...(miniCache.disks ? { disks: miniCache.disks } : {}),
     network: miniCache.network,
     uptime: miniCache.uptime,
     arch: miniCache.arch || "x64",
@@ -383,15 +460,30 @@ function parsePushPayload(metrics: Record<string, unknown>, isMini: boolean): Pu
       ? metrics.uptime.slice(0, 50).replace(/[^a-zA-Z0-9\s]/g, "")
       : "unknown";
 
+  const rawDisks = Array.isArray(metrics.disks) ? metrics.disks : [];
+  const parsedDisks: DiskMetrics[] = rawDisks
+    .slice(0, 8)
+    .map((entry) => {
+      const parsed = parseMemMetrics(entry);
+      const obj = entry && typeof entry === "object" ? (entry as Record<string, unknown>) : {};
+      const label =
+        typeof obj.label === "string" ? obj.label.slice(0, 30) : undefined;
+      return { ...parsed, ...(label ? { label } : {}) };
+    })
+    .filter((d) => Number.parseFloat(d.totalGB) > 0);
+
   const parsedDisk = metrics.disk ? parseMemMetrics(metrics.disk) : undefined;
   const hasValidDisk =
-    parsedDisk && Number.parseFloat(parsedDisk.totalGB) > 0 ? parsedDisk : undefined;
+    parsedDisk && Number.parseFloat(parsedDisk.totalGB) > 0
+      ? parsedDisk
+      : parsedDisks[0];
 
   return {
     cpus: safeCpus,
     memory: parseMemMetrics(metrics.memory),
     zram: parseMemMetrics(metrics.zram),
     ...(hasValidDisk ? { disk: hasValidDisk } : {}),
+    ...(parsedDisks.length > 0 ? { disks: parsedDisks } : {}),
     network: parseNetworkMetrics(metrics.network),
     uptime: safeUptime,
     arch: safeArch,

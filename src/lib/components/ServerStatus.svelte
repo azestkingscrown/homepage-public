@@ -7,12 +7,22 @@
     usage: string;
   }
 
+  interface DiskData {
+    label?: string;
+    usedGB: string;
+    totalGB: string;
+    percentage: string;
+    read?: string;
+    write?: string;
+  }
+
   interface ServerData {
     name: string;
     error?: string;
     cpus?: CpuCore[];
     memory?: { usedGB: string; totalGB: string; percentage: string };
-    disk?: { usedGB: string; totalGB: string; percentage: string; read: string; write: string };
+    disk?: DiskData;
+    disks?: DiskData[];
     network?: { down: string; up: string };
     swap?: { usedGB: string; totalGB: string; percentage: string };
     zram?: { usedGB: string; totalGB: string; percentage: string };
@@ -246,28 +256,63 @@
               </div>
             {/if}
 
-            {#if server.disk}
-              {@const diskPct = parsePercent(server.disk.percentage)}
-              {@const diskColor = barColors(diskPct)}
-              <div class="rounded border border-oc-border bg-oc-subtle p-2.5 {secondary && server.memory ? 'col-span-2' : ''}">
-                <div class="mb-1.5 flex items-center justify-between text-xs">
-                  <span class="inline-flex items-center gap-1 font-mono font-semibold text-oc-muted">
-                    <Icon name="drive" class="size-3" />
-                    DISK
-                  </span>
-                  <span class="font-mono font-semibold tabular-nums text-oc-strong">
-                    {server.disk.percentage}%
-                  </span>
+            {#if (server.disks && server.disks.length > 0) || server.disk}
+              {@const diskList = server.disks && server.disks.length > 0 ? server.disks : server.disk ? [server.disk] : []}
+              {#if diskList.length === 1}
+                {@const d = diskList[0]}
+                {@const diskPct = parsePercent(d.percentage)}
+                {@const diskColor = barColors(diskPct)}
+                <div class="rounded border border-oc-border bg-oc-subtle p-2.5 {secondary && server.memory ? 'col-span-2' : ''}">
+                  <div class="mb-1.5 flex items-center justify-between text-xs">
+                    <span class="inline-flex items-center gap-1 font-mono font-semibold text-oc-muted">
+                      <Icon name="drive" class="size-3" />
+                      {d.label || "DISK"}
+                    </span>
+                    <span class="font-mono font-semibold tabular-nums text-oc-strong">
+                      {d.percentage}%
+                    </span>
+                  </div>
+                  <div class="relative flex h-1.5 w-full overflow-hidden rounded-xs {diskColor.track}">
+                    <svg viewBox="0 0 100 6" preserveAspectRatio="none" class="block h-full w-full" aria-hidden="true">
+                      <rect x="0" y="0" width={diskPct} height="6" class="transition-all duration-300 ease-out {diskColor.fill}" />
+                    </svg>
+                  </div>
+                  <p class="mt-1.5 font-mono text-[11px] tabular-nums text-oc-muted">
+                    {d.usedGB}G / {d.totalGB}G
+                  </p>
                 </div>
-                <div class="relative flex h-1.5 w-full overflow-hidden rounded-xs {diskColor.track}">
-                  <svg viewBox="0 0 100 6" preserveAspectRatio="none" class="block h-full w-full" aria-hidden="true">
-                    <rect x="0" y="0" width={diskPct} height="6" class="transition-all duration-300 ease-out {diskColor.fill}" />
-                  </svg>
+              {:else}
+                <div class="col-span-2 rounded border border-oc-border bg-oc-subtle p-2.5">
+                  <div class="mb-2 flex items-center justify-between text-xs">
+                    <span class="inline-flex items-center gap-1 font-mono font-semibold text-oc-muted">
+                      <Icon name="drive" class="size-3" />
+                      DISK ({diskList.length})
+                    </span>
+                  </div>
+                  <div class="space-y-2">
+                    {#each diskList as d, idx (d.label || idx)}
+                      {@const diskPct = parsePercent(d.percentage)}
+                      {@const diskColor = barColors(diskPct)}
+                      <div>
+                        <div class="mb-1 flex items-center justify-between gap-2 font-mono text-[11px]">
+                          <span class="truncate font-semibold text-oc-text">
+                            {d.label || `Disk ${idx + 1}`}
+                          </span>
+                          <span class="shrink-0 tabular-nums text-oc-muted">
+                            {d.usedGB}G / {d.totalGB}G
+                            <span class="ml-1 font-semibold text-oc-strong">{d.percentage}%</span>
+                          </span>
+                        </div>
+                        <div class="relative flex h-1.5 w-full overflow-hidden rounded-xs {diskColor.track}">
+                          <svg viewBox="0 0 100 6" preserveAspectRatio="none" class="block h-full w-full" aria-hidden="true">
+                            <rect x="0" y="0" width={diskPct} height="6" class="transition-all duration-300 ease-out {diskColor.fill}" />
+                          </svg>
+                        </div>
+                      </div>
+                    {/each}
+                  </div>
                 </div>
-                <p class="mt-1.5 font-mono text-[11px] tabular-nums text-oc-muted">
-                  {server.disk.usedGB}G / {server.disk.totalGB}G
-                </p>
-              </div>
+              {/if}
             {/if}
           </div>
 
